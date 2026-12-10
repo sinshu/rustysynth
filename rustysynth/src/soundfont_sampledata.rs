@@ -47,6 +47,17 @@ impl SoundFontSampleData {
                 b"sm24" => BinaryReader::discard_data(reader, size)?,
                 _ => return Err(SoundFontError::ListContainsUnknownId(id)),
             }
+
+            // RIFF chunks are word-aligned: an odd-sized chunk is followed by
+            // one pad byte. It is counted in the enclosing LIST size, so only
+            // skip it while bytes remain in the list; a list ending exactly
+            // at the chunk payload has no pad byte to skip.
+            if size % 2 == 1
+                && reader.bytes_read() < end
+                && !BinaryReader::discard_pad_byte(reader)?
+            {
+                break;
+            }
         }
 
         let Some(wave_data) = wave_data else {
@@ -67,5 +78,39 @@ impl SoundFontSampleData {
             bits_per_sample: 16,
             wave_data,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Cursor;
+
+    #[test]
+    fn test_load_odd_sized_sm24_chunk_with_pad_byte() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"sdta");
+
+        // An odd-sized sm24 chunk, followed by its pad byte.
+        payload.extend_from_slice(b"sm24");
+        payload.extend_from_slice(&3u32.to_le_bytes());
+        payload.extend_from_slice(&[0, 0, 0]);
+        payload.push(0);
+
+        payload.extend_from_slice(b"smpl");
+        payload.extend_from_slice(&4u32.to_le_bytes());
+        payload.extend_from_slice(&1i16.to_le_bytes());
+        payload.extend_from_slice(&2i16.to_le_bytes());
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"LIST");
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let mut reader = Cursor::new(bytes);
+        let sample_data = SoundFontSampleData::new(&mut reader).unwrap();
+        assert_eq!(sample_data.bits_per_sample, 16);
+        assert_eq!(sample_data.wave_data, vec![1, 2]);
     }
 }

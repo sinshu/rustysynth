@@ -120,6 +120,19 @@ impl BinaryReader {
         reader.read_exact(&mut data)
     }
 
+    // Discards the pad byte that follows an odd-sized chunk. Returns false when
+    // the stream is already at EOF, i.e. the pad byte is missing at the end of
+    // the stream, which callers treat as the end of the enclosing list.
+    pub(crate) fn discard_pad_byte<R: Read>(reader: &mut R) -> Result<bool, io::Error> {
+        let mut data: [u8; 1] = [0; 1];
+        match reader.read(&mut data) {
+            Ok(0) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     // The size must be even. SoundFontSampleData::new rejects odd sizes before
     // calling this function.
     pub(crate) fn read_wave_data<R: Read>(

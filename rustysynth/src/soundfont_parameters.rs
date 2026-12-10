@@ -64,6 +64,17 @@ impl SoundFontParameters {
                 b"shdr" => sample_headers = Some(SampleHeader::read_from_chunk(reader, size)?),
                 _ => return Err(SoundFontError::ListContainsUnknownId(id)),
             }
+
+            // RIFF chunks are word-aligned: an odd-sized chunk is followed by
+            // one pad byte. It is counted in the enclosing LIST size, so only
+            // skip it while bytes remain in the list; a list ending exactly
+            // at the chunk payload has no pad byte to skip.
+            if size % 2 == 1
+                && reader.bytes_read() < end
+                && !BinaryReader::discard_pad_byte(reader)?
+            {
+                break;
+            }
         }
 
         let preset_infos = preset_infos.ok_or(SoundFontError::SubChunkNotFound(
@@ -106,5 +117,39 @@ impl SoundFontParameters {
             presets,
             instruments,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Cursor;
+
+    // The fixture holds only discarded odd-sized chunks, so parsing reaches
+    // the required-chunk check (SubChunkNotFound) instead of misreading the
+    // chunk after a pad byte as an unknown ID, which proves the alignment.
+    #[test]
+    fn test_load_odd_sized_discarded_chunks_with_pad_bytes() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"pdta");
+
+        for id in [b"pmod".as_slice(), b"imod".as_slice()] {
+            payload.extend_from_slice(id);
+            payload.extend_from_slice(&3u32.to_le_bytes());
+            payload.extend_from_slice(&[0, 0, 0]);
+            payload.push(0);
+        }
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"LIST");
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let mut reader = Cursor::new(bytes);
+        assert!(matches!(
+            SoundFontParameters::new(&mut reader),
+            Err(SoundFontError::SubChunkNotFound(_))
+        ));
     }
 }

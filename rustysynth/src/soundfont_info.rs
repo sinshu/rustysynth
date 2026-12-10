@@ -80,6 +80,17 @@ impl SoundFontInfo {
                 b"ISFT" => tools = Some(BinaryReader::read_fixed_length_string(reader, size)?),
                 _ => return Err(SoundFontError::ListContainsUnknownId(id)),
             }
+
+            // RIFF chunks are word-aligned: an odd-sized chunk is followed by
+            // one pad byte. It is counted in the enclosing LIST size, so only
+            // skip it while bytes remain in the list; a list ending exactly
+            // at the chunk payload has no pad byte to skip.
+            if size % 2 == 1
+                && reader.bytes_read() < end
+                && !BinaryReader::discard_pad_byte(reader)?
+            {
+                break;
+            }
         }
 
         let version = version.unwrap_or_else(SoundFontVersion::default);
@@ -162,5 +173,73 @@ impl SoundFontInfo {
     /// Gets the tools used to create the SoundFont.
     pub fn get_tools(&self) -> &str {
         &self.tools
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Cursor;
+
+    fn chunk(id: &[u8; 4], data: &[u8], pad: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(id);
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(data);
+        if pad {
+            bytes.push(0);
+        }
+        bytes
+    }
+
+    fn info_list(payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"LIST");
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    #[test]
+    fn test_load_odd_sized_string_with_pad_byte() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"INFO");
+        payload.extend_from_slice(&chunk(b"INAM", b"Piano", true));
+        payload.extend_from_slice(&chunk(b"ISFT", b"Tools", true));
+
+        let mut reader = Cursor::new(info_list(&payload));
+        let info = SoundFontInfo::new(&mut reader).unwrap();
+        assert_eq!(info.get_bank_name(), "Piano");
+        assert_eq!(info.get_tools(), "Tools");
+    }
+
+    // The final chunk is odd-sized and no pad byte follows it; the LIST size
+    // ends at the chunk payload.
+    #[test]
+    fn test_load_final_odd_sized_string_without_pad_byte() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"INFO");
+        payload.extend_from_slice(&chunk(b"INAM", b"Piano", false));
+
+        let mut reader = Cursor::new(info_list(&payload));
+        let info = SoundFontInfo::new(&mut reader).unwrap();
+        assert_eq!(info.get_bank_name(), "Piano");
+    }
+
+    // Same as above, except the LIST size still counts the missing pad byte
+    // and the stream ends right after the chunk payload.
+    #[test]
+    fn test_load_final_odd_sized_string_without_pad_byte_at_eof() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"INFO");
+        payload.extend_from_slice(&chunk(b"INAM", b"Piano", true));
+
+        let mut bytes = info_list(&payload);
+        assert_eq!(bytes.pop(), Some(0));
+
+        let mut reader = Cursor::new(bytes);
+        let info = SoundFontInfo::new(&mut reader).unwrap();
+        assert_eq!(info.get_bank_name(), "Piano");
     }
 }
