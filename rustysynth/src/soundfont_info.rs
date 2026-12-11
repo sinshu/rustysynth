@@ -80,6 +80,17 @@ impl SoundFontInfo {
                 b"ISFT" => tools = Some(BinaryReader::read_fixed_length_string(reader, size)?),
                 _ => return Err(SoundFontError::ListContainsUnknownId(id)),
             }
+
+            // RIFF chunks are word-aligned: an odd-sized chunk is followed by
+            // one pad byte. It is counted in the enclosing LIST size, so only
+            // skip it while bytes remain in the list; a list ending exactly
+            // at the chunk payload has no pad byte to skip.
+            if size % 2 == 1
+                && reader.bytes_read() < end
+                && !BinaryReader::discard_pad_byte(reader)?
+            {
+                break;
+            }
         }
 
         let version = version.unwrap_or_else(SoundFontVersion::default);

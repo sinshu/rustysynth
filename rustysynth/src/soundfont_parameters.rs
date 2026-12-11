@@ -64,6 +64,17 @@ impl SoundFontParameters {
                 b"shdr" => sample_headers = Some(SampleHeader::read_from_chunk(reader, size)?),
                 _ => return Err(SoundFontError::ListContainsUnknownId(id)),
             }
+
+            // RIFF chunks are word-aligned: an odd-sized chunk is followed by
+            // one pad byte. It is counted in the enclosing LIST size, so only
+            // skip it while bytes remain in the list; a list ending exactly
+            // at the chunk payload has no pad byte to skip.
+            if size % 2 == 1
+                && reader.bytes_read() < end
+                && !BinaryReader::discard_pad_byte(reader)?
+            {
+                break;
+            }
         }
 
         let preset_infos = preset_infos.ok_or(SoundFontError::SubChunkNotFound(
