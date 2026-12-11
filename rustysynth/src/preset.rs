@@ -35,6 +35,10 @@ impl Preset {
 
         let span_start = info.zone_start_index as usize;
         let span_end = span_start + zone_count as usize;
+        if span_end > zones.len() {
+            return Err(SoundFontError::InvalidPreset(preset_id));
+        }
+
         let zone_span = &zones[span_start..span_end];
         let regions = PresetRegion::create(preset_id, zone_span, instruments)?;
 

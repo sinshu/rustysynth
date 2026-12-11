@@ -40,6 +40,11 @@ impl InstrumentInfo {
         }
 
         for i in 0..(count - 1) {
+            // The SF2 spec requires these indices to be non-decreasing.
+            if instruments[i + 1].zone_start_index < instruments[i].zone_start_index {
+                return Err(SoundFontError::InvalidInstrumentList);
+            }
+
             instruments[i].zone_end_index = instruments[i + 1].zone_start_index - 1;
         }
 

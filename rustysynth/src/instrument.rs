@@ -30,6 +30,10 @@ impl Instrument {
 
         let span_start = info.zone_start_index as usize;
         let span_end = span_start + zone_count as usize;
+        if span_end > zones.len() {
+            return Err(SoundFontError::InvalidInstrument(instrument_id));
+        }
+
         let zone_span = &zones[span_start..span_end];
         let regions = InstrumentRegion::create(instrument_id, zone_span, samples)?;
 

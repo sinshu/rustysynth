@@ -158,4 +158,224 @@ mod tests {
             Err(SoundFontError::SampleDataNotFound)
         ));
     }
+
+    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn list(list_type: &[u8; 4], chunks: &[u8]) -> Vec<u8> {
+        let mut payload = list_type.to_vec();
+        payload.extend_from_slice(chunks);
+        chunk(b"LIST", &payload)
+    }
+
+    fn fixed_name(name: &[u8]) -> Vec<u8> {
+        let mut out = name.to_vec();
+        out.resize(20, 0);
+        out
+    }
+
+    fn preset_record(name: &[u8], bag_index: u16) -> Vec<u8> {
+        let mut out = fixed_name(name);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&bag_index.to_le_bytes());
+        out.extend_from_slice(&[0; 12]);
+        out
+    }
+
+    fn instrument_record(name: &[u8], bag_index: u16) -> Vec<u8> {
+        let mut out = fixed_name(name);
+        out.extend_from_slice(&bag_index.to_le_bytes());
+        out
+    }
+
+    fn bag_records(indices: &[u16]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for index in indices {
+            out.extend_from_slice(&index.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out
+    }
+
+    fn generator_record(generator_type: u16, value: u16) -> Vec<u8> {
+        let mut out = generator_type.to_le_bytes().to_vec();
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+
+    // Minimal SF2 with one preset, one instrument and one sample. The bag
+    // index lists (including terminal records) are parameters so malformed
+    // variants can be built by changing a single list.
+    fn build_sf2(
+        preset_bags: &[u16],
+        preset_generators: &[u16],
+        instrument_bags: &[u16],
+        instrument_generators: &[u16],
+    ) -> Vec<u8> {
+        let mut phdr = Vec::new();
+        for (i, bag_index) in preset_bags.iter().enumerate() {
+            let name: &[u8] = if i + 1 == preset_bags.len() {
+                b"EOP"
+            } else {
+                b"preset"
+            };
+            phdr.extend_from_slice(&preset_record(name, *bag_index));
+        }
+
+        let mut inst = Vec::new();
+        for (i, bag_index) in instrument_bags.iter().enumerate() {
+            let name: &[u8] = if i + 1 == instrument_bags.len() {
+                b"EOI"
+            } else {
+                b"instrument"
+            };
+            inst.extend_from_slice(&instrument_record(name, *bag_index));
+        }
+
+        let mut sample_header = fixed_name(b"sample");
+        for value in [0i32, 2, 0, 2, 44100] {
+            sample_header.extend_from_slice(&value.to_le_bytes());
+        }
+        sample_header.push(60);
+        sample_header.push(0);
+        sample_header.extend_from_slice(&0u16.to_le_bytes());
+        sample_header.extend_from_slice(&1u16.to_le_bytes());
+        sample_header.extend_from_slice(&[0; 46]);
+
+        let mut pdta = Vec::new();
+        pdta.extend_from_slice(&chunk(b"phdr", &phdr));
+        pdta.extend_from_slice(&chunk(b"pbag", &bag_records(preset_generators)));
+        pdta.extend_from_slice(&chunk(b"pmod", &[0; 4]));
+        // One real generator (instrument 0) plus the terminator record.
+        let mut pgen = generator_record(41, 0);
+        pgen.extend_from_slice(&generator_record(0, 0));
+        pdta.extend_from_slice(&chunk(b"pgen", &pgen));
+        pdta.extend_from_slice(&chunk(b"inst", &inst));
+        pdta.extend_from_slice(&chunk(b"ibag", &bag_records(instrument_generators)));
+        pdta.extend_from_slice(&chunk(b"imod", &[0; 4]));
+        // One real generator (sample 0) plus the terminator record.
+        let mut igen = generator_record(53, 0);
+        igen.extend_from_slice(&generator_record(0, 0));
+        pdta.extend_from_slice(&chunk(b"igen", &igen));
+        pdta.extend_from_slice(&chunk(b"shdr", &sample_header));
+
+        let mut smpl = Vec::new();
+        for _ in 0..4 {
+            smpl.extend_from_slice(&0i16.to_le_bytes());
+        }
+
+        let mut body = b"sfbk".to_vec();
+        body.extend_from_slice(&list(b"INFO", &[]));
+        body.extend_from_slice(&list(b"sdta", &chunk(b"smpl", &smpl)));
+        body.extend_from_slice(&list(b"pdta", &pdta));
+
+        let mut out = b"RIFF".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn test_load_minimal_sf2() {
+        let data = build_sf2(&[0, 1], &[0, 1], &[0, 1], &[0, 1]);
+        assert!(SoundFont::new(&mut data.as_slice()).is_ok());
+    }
+
+    #[test]
+    fn test_load_non_monotonic_instrument_bag_rejected() {
+        let data = build_sf2(&[0, 1], &[0, 1], &[0, 3], &[0, 65535, 0, 65535]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidZoneList)
+        ));
+    }
+
+    #[test]
+    fn test_load_terminal_instrument_bag_index_rejected() {
+        let data = build_sf2(&[0, 1], &[0, 1], &[0, 1], &[0, 5]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidZoneList)
+        ));
+    }
+
+    #[test]
+    fn test_load_terminal_instrument_index_rejected() {
+        let data = build_sf2(&[0, 1], &[0, 1], &[0, 5], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidInstrument(0))
+        ));
+    }
+
+    #[test]
+    fn test_load_non_monotonic_preset_bag_rejected() {
+        let data = build_sf2(&[0, 65535, 0, 65535], &[0, 1], &[0, 1], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidPresetList)
+        ));
+    }
+
+    #[test]
+    fn test_load_terminal_preset_index_rejected() {
+        let data = build_sf2(&[0, 5], &[0, 1], &[0, 1], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidPreset(0))
+        ));
+    }
+
+    #[test]
+    fn test_load_non_monotonic_instrument_list_rejected() {
+        let data = build_sf2(&[0, 1], &[0, 1], &[1, 0, 1], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidInstrumentList)
+        ));
+    }
+
+    #[test]
+    fn test_load_non_monotonic_preset_generator_rejected() {
+        let data = build_sf2(&[0, 1], &[1, 0, 1], &[0, 1], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidZoneList)
+        ));
+    }
+
+    #[test]
+    fn test_load_terminal_preset_bag_index_rejected() {
+        let data = build_sf2(&[0, 1], &[0, 5], &[0, 1], &[0, 1]);
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidZoneList)
+        ));
+    }
+
+    #[test]
+    fn test_load_decreasing_instrument_modulator_rejected() {
+        let mut data = build_sf2(&[0, 1], &[0, 1], &[0, 1], &[0, 1]);
+
+        // The builder writes a zero modulator index in every bag record.
+        // Patch the first ibag record's modulator index to 1, so the
+        // indices decrease (1, 0). The chunk payload follows the 4-byte
+        // ID and the 4-byte size; each record is (generator, modulator).
+        let payload_start = data
+            .windows(4)
+            .position(|window| window == b"ibag")
+            .unwrap()
+            + 8;
+        data[payload_start + 2..payload_start + 4].copy_from_slice(&1u16.to_le_bytes());
+
+        assert!(matches!(
+            SoundFont::new(&mut data.as_slice()),
+            Err(SoundFontError::InvalidZoneList)
+        ));
+    }
 }
