@@ -55,6 +55,11 @@ impl PresetInfo {
         }
 
         for i in 0..(count - 1) {
+            // The SF2 spec requires these indices to be non-decreasing.
+            if presets[i + 1].zone_start_index < presets[i].zone_start_index {
+                return Err(SoundFontError::InvalidPresetList);
+            }
+
             presets[i].zone_end_index = presets[i + 1].zone_start_index - 1;
         }
 
